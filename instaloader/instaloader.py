@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Any, Callable, IO, Iterator, List, Optional, Set, Union, cast
 from urllib.parse import urlparse
 
-import requests
 import urllib3  # type: ignore
 
+from .network import REQUEST_EXCEPTIONS
 from .exceptions import *
 from .instaloadercontext import InstaloaderContext, RateController
 from .lateststamps import LatestStamps
@@ -95,7 +95,7 @@ def _retry_on_connection_error(func: Callable) -> Callable:
     def call(instaloader, *args, **kwargs):
         try:
             return func(instaloader, *args, **kwargs)
-        except (urllib3.exceptions.HTTPError, requests.exceptions.RequestException, ConnectionException) as err:
+        except (urllib3.exceptions.HTTPError, ConnectionException) + REQUEST_EXCEPTIONS as err:
             error_string = "{}({}): {}".format(func.__name__, ', '.join([repr(arg) for arg in args]), err)
             if (kwargs.get('_attempt') or 1) == instaloader.context.max_connection_attempts:
                 raise ConnectionException(error_string) from None
@@ -232,11 +232,11 @@ class Instaloader:
                  fatal_status_codes: Optional[List[int]] = None,
                  iphone_support: bool = True,
                  title_pattern: Optional[str] = None,
-                 sanitize_paths: bool = False):
+                 sanitize_paths: bool = False, impersonate: Optional[str] = None):
 
         self.context = InstaloaderContext(sleep, quiet, user_agent, max_connection_attempts,
                                           request_timeout, rate_controller, fatal_status_codes,
-                                          iphone_support)
+                                          iphone_support, impersonate)
 
         # configuration parameters
         self.dirname_pattern = dirname_pattern or "{target}"
@@ -936,14 +936,62 @@ class Instaloader:
         """
 
         userid = user if isinstance(user, int) else user.userid
-        data = self.context.graphql_query("7c16654f22c819fb63d1183034a5162f",
-                                          {"user_id": userid, "include_chaining": False, "include_reel": False,
-                                           "include_suggested_users": False, "include_logged_out_extras": False,
-                                           "include_highlight_reels": True})["data"]["user"]['edge_highlight_reels']
-        if data is None:
-            raise BadResponseException('Bad highlights reel JSON.')
-        yield from (Highlight(self.context, edge['node'], user if isinstance(user, Profile) else None)
-                    for edge in data['edges'])
+        try:
+            # Try iPhone API first (requires sessionid, most reliable)
+            data = self.context.get_iphone_json(
+                path='api/v1/highlights/{}/highlights_tray/'.format(userid), params={}
+            )
+            tray = data.get('tray', [])
+            for hl in tray:
+                node = {
+                    'id': str(hl['id']).replace('highlight:', ''),
+                    'title': hl.get('title', ''),
+                    'cover_media': {
+                        'thumbnail_src': hl.get('cover_media', {}).get(
+                            'cropped_image_version', {}
+                        ).get('url', '')
+                    },
+                    'cover_media_cropped_thumbnail': {
+                        'url': hl.get('cover_media', {}).get(
+                            'cropped_image_version', {}
+                        ).get('url', '')
+                    },
+                    'owner': {
+                        'id': str(userid),
+                        'username': hl.get('user', {}).get('username', '')
+                    },
+                }
+                yield Highlight(self.context, node, user if isinstance(user, Profile) else None)
+        except Exception:
+            # Fallback: web GraphQL query_id (works without sessionid for public profiles)
+            resp = self.context._session.get(
+                'https://www.instagram.com/graphql/query/',
+                params={
+                    'query_id': '9957820854288654',
+                    'user_id': str(userid),
+                    'include_chaining': 'false',
+                    'include_reel': 'false',
+                    'include_suggested_users': 'false',
+                    'include_logged_out_extras': 'true',
+                    'include_live_status': 'false',
+                    'include_highlight_reels': 'true',
+                },
+                headers={
+                    'X-IG-App-ID': '936619743392459',
+                    'X-Requested-With': 'XMLHttpRequest',
+                    'Accept': '*/*',
+                },
+            )
+            resp_data = resp.json()
+            edges = resp_data.get('data', {}).get('user', {}).get(
+                'edge_highlight_reels', {}
+            ).get('edges', [])
+            if not edges:
+                raise BadResponseException('Bad highlights reel JSON.')
+            yield from (
+                Highlight(self.context, edge['node'], user if isinstance(user, Profile) else None)
+                for edge in edges
+            )
 
     @_requires_login
     def download_highlights(self,

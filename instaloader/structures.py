@@ -1258,33 +1258,26 @@ class Profile:
 
         :rtype: NodeIterator[Post]"""
         self._obtain_metadata()
-        logged_in = self._context.is_logged_in
+        # doc_id 7898261790222653 was revoked by Instagram (returns 401 for all users).
+        # Use 34579740524958711 instead — same fix approach as PR #2652/#2663.
         return NodeIterator(
             context=self._context,
-            edge_extractor=(
-                (lambda d: d["data"]["xdt_api__v1__feed__user_timeline_graphql_connection"])
-                if logged_in
-                else (lambda d: d["data"]["user"]["edge_owner_to_timeline_media"])
-            ),
-            node_wrapper=(
-                (lambda n: Post.from_iphone_struct(self._context, n))
-                if logged_in
-                else (lambda n: Post(self._context, n, self))
-            ),
+            edge_extractor=lambda d: d["data"]["xdt_api__v1__feed__user_timeline_graphql_connection"],
+            node_wrapper=lambda n: Post.from_iphone_struct(self._context, n),
             query_variables={
                 "data": {
                     "count": 12,
+                    "include_reel_media_seen_timestamp": False,
                     "include_relationship_info": True,
-                    "latest_besties_reel_media": True,
-                    "latest_reel_media": True,
+                    "latest_besties_reel_media": False,
+                    "latest_reel_media": False,
                 },
-                **({"username": self.username} if logged_in else {"id": self.userid}),
+                "username": self.username,
             },
             query_referer="https://www.instagram.com/{0}/".format(self.username),
             is_first=Profile._make_is_newest_checker(),
-            doc_id="7898261790222653" if logged_in else "7950326061742207",
+            doc_id="34579740524958711",
             query_hash=None,
-            first_data=(None if logged_in else self._metadata("edge_owner_to_timeline_media")),
         )
 
     def get_saved_posts(self) -> NodeIterator[Post]:
@@ -1859,10 +1852,69 @@ class Highlight(Story):
 
     def _fetch_items(self):
         if not self._items:
-            self._items = self._context.graphql_query("45246d3fe16ccc6577e0bd297a5db1ab",
-                                                      {"reel_ids": [], "tag_names": [], "location_ids": [],
-                                                       "highlight_reel_ids": [str(self.unique_id)],
-                                                       "precomposed_overlay": False})['data']['reels_media'][0]['items']
+            try:
+                # Try iPhone API first (requires sessionid, most reliable)
+                data = self._context.get_iphone_json(
+                    path='api/v1/feed/reels_media/?reel_ids=highlight:{}'.format(
+                        self.unique_id
+                    ),
+                    params={},
+                )
+                reel_key = 'highlight:{}'.format(self.unique_id)
+                if reel_key in data.get('reels', {}):
+                    iphone_items = data['reels'][reel_key].get('items', [])
+                    self._items = []
+                    for it in iphone_items:
+                        node = {
+                            'id': str(it['pk']),
+                            '__typename': (
+                                'GraphStoryVideo'
+                                if it.get('media_type') == 2
+                                else 'GraphStoryImage'
+                            ),
+                            'display_url': it.get('image_versions2', {}).get(
+                                'candidates', [{}]
+                            )[0].get('url', ''),
+                            'taken_at_timestamp': it.get('taken_at', 0),
+                            'expiring_at_timestamp': it.get('expiring_at', 0),
+                            'owner': {
+                                'id': str(it.get('user', {}).get('pk', '')),
+                                'username': it.get('user', {}).get('username', ''),
+                            },
+                            'dimensions': {
+                                'width': it.get('original_width', 0),
+                                'height': it.get('original_height', 0),
+                            },
+                            'is_video': it.get('media_type') == 2,
+                            'iphone_struct': it,
+                        }
+                        if it.get('media_type') == 2 and it.get('video_versions'):
+                            node['video_resources'] = [
+                                {
+                                    'src': v.get('url', ''),
+                                    'config_width': v.get('width', 0),
+                                    'config_height': v.get('height', 0),
+                                }
+                                for v in it['video_versions']
+                            ]
+                        self._items = self._items + [node]
+                else:
+                    self._items = []
+            except Exception:
+                # Fallback: try legacy GraphQL (may not work with newer API)
+                try:
+                    self._items = self._context.graphql_query(
+                        "45246d3fe16ccc6577e0bd297a5db1ab",
+                        {
+                            "reel_ids": [],
+                            "tag_names": [],
+                            "location_ids": [],
+                            "highlight_reel_ids": [str(self.unique_id)],
+                            "precomposed_overlay": False,
+                        },
+                    )['data']['reels_media'][0]['items']
+                except Exception:
+                    self._items = []
 
     def _fetch_iphone_struct(self) -> None:
         if self._context.iphone_support and self._context.is_logged_in and not self._iphone_struct_:

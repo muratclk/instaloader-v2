@@ -1,7 +1,10 @@
-"""Download pictures (or videos) along with their captions and other metadata from Instagram."""
+"""Download pictures (or videos) along with their captions and other metadata from Instagram.
+
+instaloader-v2: Fork with curl_cffi TLS fingerprint evasion, updated doc_ids,
+and iPhone API-based highlights fetching."""
 
 
-__version__ = '4.15.1'
+__version__ = '5.0.0'
 
 
 try:
