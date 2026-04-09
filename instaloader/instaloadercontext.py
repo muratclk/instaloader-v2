@@ -186,6 +186,7 @@ class InstaloaderContext:
                   'Origin': 'https://www.instagram.com',
                   'Referer': 'https://www.instagram.com/',
                   'User-Agent': self.user_agent,
+                  'X-IG-App-ID': '936619743392459',
                   'X-Instagram-AJAX': '1',
                   'X-Requested-With': 'XMLHttpRequest'}
         if empty_session_only:
@@ -206,6 +207,19 @@ class InstaloaderContext:
         # Need to silence mypy bug for this. See: https://github.com/python/mypy/issues/2427
         session.request = partial(session.request, timeout=self.request_timeout) # type: ignore
         return session
+
+    def _ensure_session_initialized(self):
+        """Make an initial request to Instagram to establish cookies (CSRF, mid, etc.)."""
+        if getattr(self, '_session_initialized', False):
+            return
+        try:
+            self._session.get('https://www.instagram.com/')
+            csrf = dict(self._session.cookies).get('csrftoken', '')
+            if csrf:
+                self._session.headers.update({'X-CSRFToken': csrf})
+        except Exception:
+            pass
+        self._session_initialized = True
 
     def save_session(self):
         """Not meant to be used directly, use :meth:`Instaloader.save_session`."""
@@ -505,6 +519,26 @@ class InstaloaderContext:
             except KeyboardInterrupt:
                 self.error("[skipped by user]", repeat_at_end=False)
                 raise ConnectionException(error_string) from err
+
+    def get_web_profile_info(self, username: str) -> Dict[str, Any]:
+        """Fetch profile info via the web_profile_info API endpoint.
+
+        This is more reliable than GraphQL doc_id queries for anonymous access
+        since it doesn't require POST requests (which can fail with HTTP/2 stream
+        errors in curl_cffi) and doesn't rely on revocable doc_ids.
+
+        :param username: Instagram username to look up.
+        :return: The user data dictionary from the response.
+        :raises QueryReturnedNotFoundException: If the profile doesn't exist.
+        :raises ConnectionException: On request failure.
+        """
+        self._ensure_session_initialized()
+        return self.get_json(
+            'api/v1/users/web_profile_info/',
+            params={'username': username},
+            host='www.instagram.com',
+            session=self._session,
+        )
 
     def graphql_query(self, query_hash: str, variables: Dict[str, Any],
                       referer: Optional[str] = None) -> Dict[str, Any]:

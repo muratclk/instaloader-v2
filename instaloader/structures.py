@@ -911,11 +911,26 @@ class Profile:
         :param username: Username
         :raises: :class:`ProfileNotExistsException`
         """
-        data = context.doc_id_graphql_query(doc_id("SEARCH_USER"), {"hasQuery": True, "query": username})["data"]
-        if data:
-            for user in data["xdt_api__v1__fbsearch__non_profiled_serp"]["users"]:
-                if user["username"].lower() == username.lower():
-                    return cls(context, user)
+        try:
+            # Primary: web_profile_info API (works anonymously, no revocable doc_ids)
+            data = context.get_web_profile_info(username)
+            user = data.get("data", {}).get("user")
+            if user:
+                return cls(context, user)
+        except (QueryReturnedNotFoundException, ConnectionException):
+            pass
+        except Exception:
+            pass
+
+        # Fallback: doc_id search query
+        try:
+            data = context.doc_id_graphql_query(doc_id("SEARCH_USER"), {"hasQuery": True, "query": username})["data"]
+            if data:
+                for user in data["xdt_api__v1__fbsearch__non_profiled_serp"]["users"]:
+                    if user["username"].lower() == username.lower():
+                        return cls(context, user)
+        except Exception:
+            pass
 
         raise ProfileNotExistsException("Profile {} does not exist.".format(username))
 
@@ -982,27 +997,45 @@ class Profile:
         return json_node
 
     def _obtain_metadata(self):
+        if self._has_full_metadata:
+            return
         try:
-            if not self._has_full_metadata:
-                user_id = self._node.get('id') or self._node.get('pk')
-                variables = {
-                    "id": str(user_id),
-                    "render_surface": "PROFILE",
-                    "__relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider": True,
-                    "__relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider": False,
-                    "__relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider": False,
-                }
-                data = self._context.doc_id_graphql_query(doc_id("USER_INFO"), variables)
-                if data is None:
-                    raise QueryReturnedNotFoundException('GraphQL query returned None')
+            # Primary: web_profile_info API (works anonymously, reliable)
+            username = self._node.get('username')
+            if username:
+                data = self._context.get_web_profile_info(username)
                 user_data = data.get('data', {}).get('user')
-                if user_data is None:
-                    raise ProfileNotExistsException('Profile {} does not exist.'.format(self.username))
-                self._node = self._normalize_profile_data(user_data)
-                self._has_full_metadata = True
+                if user_data:
+                    self._node = user_data
+                    self._has_full_metadata = True
+                    return
+        except Exception:
+            pass
+
+        try:
+            # Fallback: doc_id GraphQL query
+            user_id = self._node.get('id') or self._node.get('pk')
+            variables = {
+                "id": str(user_id),
+                "render_surface": "PROFILE",
+                "__relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider": True,
+                "__relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider": False,
+                "__relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider": False,
+            }
+            data = self._context.doc_id_graphql_query(doc_id("USER_INFO"), variables)
+            if data is None:
+                raise QueryReturnedNotFoundException('GraphQL query returned None')
+            user_data = data.get('data', {}).get('user')
+            if user_data is None:
+                raise ProfileNotExistsException('Profile {} does not exist.'.format(self.username))
+            self._node = self._normalize_profile_data(user_data)
+            self._has_full_metadata = True
         except (QueryReturnedNotFoundException, KeyError) as err:
-            top_search_results = TopSearchResults(self._context, self.username)
-            similar_profiles = [profile.username for profile in top_search_results.get_profiles()]
+            try:
+                top_search_results = TopSearchResults(self._context, self.username)
+                similar_profiles = [profile.username for profile in top_search_results.get_profiles()]
+            except Exception:
+                similar_profiles = []
             if similar_profiles:
                 if self.username in similar_profiles:
                     raise ProfileNotExistsException(
@@ -1259,27 +1292,42 @@ class Profile:
 
         :rtype: NodeIterator[Post]"""
         self._obtain_metadata()
-        # doc_id 7898261790222653 was revoked by Instagram (returns 401 for all users).
-        # Use 34579740524958711 instead — same fix approach as PR #2652/#2663.
-        return NodeIterator(
-            context=self._context,
-            edge_extractor=lambda d: d["data"]["xdt_api__v1__feed__user_timeline_graphql_connection"],
-            node_wrapper=lambda n: Post.from_iphone_struct(self._context, n),
-            query_variables={
-                "data": {
-                    "count": 12,
-                    "include_reel_media_seen_timestamp": False,
-                    "include_relationship_info": True,
-                    "latest_besties_reel_media": False,
-                    "latest_reel_media": False,
+        logged_in = self._context.is_logged_in
+        if logged_in:
+            # Logged-in: use doc_id-based POST query for full timeline
+            return NodeIterator(
+                context=self._context,
+                edge_extractor=lambda d: d["data"]["xdt_api__v1__feed__user_timeline_graphql_connection"],
+                node_wrapper=lambda n: Post.from_iphone_struct(self._context, n),
+                query_variables={
+                    "data": {
+                        "count": 12,
+                        "include_reel_media_seen_timestamp": False,
+                        "include_relationship_info": True,
+                        "latest_besties_reel_media": False,
+                        "latest_reel_media": False,
+                    },
+                    "username": self.username,
                 },
-                "username": self.username,
-            },
-            query_referer="https://www.instagram.com/{0}/".format(self.username),
-            is_first=Profile._make_is_newest_checker(),
-            doc_id=doc_id("USER_POSTS"),
-            query_hash=None,
-        )
+                query_referer="https://www.instagram.com/{0}/".format(self.username),
+                is_first=Profile._make_is_newest_checker(),
+                doc_id=doc_id("USER_POSTS"),
+                query_hash=None,
+            )
+        else:
+            # Anonymous: use edge_owner_to_timeline_media from web_profile_info.
+            # Pagination beyond the first page requires login.
+            return NodeIterator(
+                context=self._context,
+                edge_extractor=lambda d: d["data"]["user"]["edge_owner_to_timeline_media"],
+                node_wrapper=lambda n: Post(self._context, n, self),
+                query_variables={"id": self.userid},
+                query_referer="https://www.instagram.com/{0}/".format(self.username),
+                is_first=Profile._make_is_newest_checker(),
+                doc_id=doc_id("USER_POSTS"),
+                query_hash=None,
+                first_data=self._metadata("edge_owner_to_timeline_media"),
+            )
 
     def get_saved_posts(self) -> NodeIterator[Post]:
         """Get Posts that are marked as saved by the user.

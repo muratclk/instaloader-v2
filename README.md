@@ -38,7 +38,10 @@ Per-endpoint circuit breaker prevents retry storms. After 5 consecutive failures
 
 ## Installation
 
+**Important:** Uninstall the original `instaloader` first to avoid conflicts (both packages use the same Python module name):
+
 ```bash
+pip uninstall instaloader
 pip install -e .
 ```
 

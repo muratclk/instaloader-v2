@@ -11,7 +11,7 @@ except ImportError:
     cffi_requests = None  # type: ignore
     HAS_CURL_CFFI = False
 
-DEFAULT_IMPERSONATE = "chrome_131"
+DEFAULT_IMPERSONATE = "chrome131"
 
 def _is_redirect_prop(self: Any) -> bool:
     return getattr(self, 'status_code', 200) in [301, 302, 303, 307, 308]
