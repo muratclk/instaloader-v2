@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 import urllib3  # type: ignore
 
+from .endpoints import query_hash, iphone_query_id
 from .network import REQUEST_EXCEPTIONS
 from .exceptions import *
 from .instaloadercontext import InstaloaderContext, RateController
@@ -804,7 +805,7 @@ class Instaloader:
         """
 
         if not userids:
-            data = self.context.graphql_query("d15efd8c0c5b23f0ef71f18bf363c704",
+            data = self.context.graphql_query(query_hash("STORIES_TRAY"),
                                               {"only_stories": True})["data"]["user"]
             if data is None:
                 raise BadResponseException('Bad stories reel JSON.')
@@ -817,7 +818,7 @@ class Instaloader:
                 yield userids[i:i + userids_per_query]
 
         for userid_chunk in _userid_chunks():
-            stories = self.context.graphql_query("303a4ae99711322310f25250d988f3b7",
+            stories = self.context.graphql_query(query_hash("REEL_DATA"),
                                                  {"reel_ids": userid_chunk, "precomposed_overlay": False})["data"]
             yield from (Story(self.context, media) for media in stories['reels_media'])
 
@@ -967,7 +968,7 @@ class Instaloader:
             resp = self.context._session.get(
                 'https://www.instagram.com/graphql/query/',
                 params={
-                    'query_id': '9957820854288654',
+                    'query_id': iphone_query_id("HIGHLIGHTS_TRAY_WEB"),
                     'user_id': str(userid),
                     'include_chaining': 'false',
                     'include_reel': 'false',
@@ -1140,7 +1141,7 @@ class Instaloader:
         :raises LoginRequiredException: If called without being logged in.
         """
 
-        data = self.context.graphql_query("d6f4427fbe92d846298cf93df0b937d3", {})["data"]
+        data = self.context.graphql_query(query_hash("CURRENT_USER"), {})["data"]
 
         while True:
             feed = data["user"]["edge_web_feed_timeline"]
@@ -1150,7 +1151,7 @@ class Instaloader:
                     yield Post(self.context, node)
             if not feed["page_info"]["has_next_page"]:
                 break
-            data = self.context.graphql_query("d6f4427fbe92d846298cf93df0b937d3",
+            data = self.context.graphql_query(query_hash("CURRENT_USER"),
                                               {'fetch_media_item_count': 12,
                                                'fetch_media_item_cursor': feed["page_info"]["end_cursor"],
                                                'fetch_comment_count': 4,

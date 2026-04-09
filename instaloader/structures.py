@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Op
 from unicodedata import normalize
 
 from . import __version__
+from .endpoints import doc_id, query_hash
 from .exceptions import *
 from .instaloadercontext import InstaloaderContext
 from .nodeiterator import FrozenNodeIterator, NodeIterator
@@ -320,7 +321,7 @@ class Post:
     def _obtain_metadata(self):
         if not self._full_metadata_dict:
             pic_json = self._context.doc_id_graphql_query(
-                "8845758582119845", {"shortcode": self.shortcode}
+                doc_id("POST_BY_SHORTCODE"), {"shortcode": self.shortcode}
             )["data"]["xdt_shortcode_media"]
             if pic_json is None:
                 raise BadResponseException("Fetching Post metadata failed.")
@@ -910,7 +911,7 @@ class Profile:
         :param username: Username
         :raises: :class:`ProfileNotExistsException`
         """
-        data = context.doc_id_graphql_query("26347858941511777", {"hasQuery": True, "query": username})["data"]
+        data = context.doc_id_graphql_query(doc_id("SEARCH_USER"), {"hasQuery": True, "query": username})["data"]
         if data:
             for user in data["xdt_api__v1__fbsearch__non_profiled_serp"]["users"]:
                 if user["username"].lower() == username.lower():
@@ -929,7 +930,7 @@ class Profile:
         """
         if profile_id in context.profile_id_cache:
             return context.profile_id_cache[profile_id]
-        data = context.graphql_query('7c16654f22c819fb63d1183034a5162f',
+        data = context.graphql_query(query_hash("USER_HIGHLIGHTS"),
                                      {'user_id': str(profile_id),
                                       'include_chaining': False,
                                       'include_reel': True,
@@ -967,7 +968,7 @@ class Profile:
         .. versionadded:: 4.5.2"""
         if not context.is_logged_in:
             raise LoginRequiredException("Login required to access own profile.")
-        return cls(context, context.graphql_query("d6f4427fbe92d846298cf93df0b937d3", {})["data"]["user"])
+        return cls(context, context.graphql_query(query_hash("CURRENT_USER"), {})["data"]["user"])
 
     def _asdict(self):
         json_node = self._node.copy()
@@ -991,7 +992,7 @@ class Profile:
                     "__relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider": False,
                     "__relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider": False,
                 }
-                data = self._context.doc_id_graphql_query('25980296051578533', variables)
+                data = self._context.doc_id_graphql_query(doc_id("USER_INFO"), variables)
                 if data is None:
                     raise QueryReturnedNotFoundException('GraphQL query returned None')
                 user_data = data.get('data', {}).get('user')
@@ -1190,7 +1191,7 @@ class Profile:
         if not self._has_public_story:
             self._obtain_metadata()
             # query rate might be limited:
-            data = self._context.graphql_query('9ca88e465c3f866a76f7adee3871bdd8',
+            data = self._context.graphql_query(query_hash("PUBLIC_STORY_CHECK"),
                                                {'user_id': self.userid, 'include_chaining': False,
                                                 'include_reel': False, 'include_suggested_users': False,
                                                 'include_logged_out_extras': True,
@@ -1276,7 +1277,7 @@ class Profile:
             },
             query_referer="https://www.instagram.com/{0}/".format(self.username),
             is_first=Profile._make_is_newest_checker(),
-            doc_id="34579740524958711",
+            doc_id=doc_id("USER_POSTS"),
             query_hash=None,
         )
 
@@ -1290,7 +1291,7 @@ class Profile:
 
         return NodeIterator(
             self._context,
-            'f883d95537fbcd400f466f63d42bd8a1',
+            query_hash("SAVED_POSTS"),
             lambda d: d['data']['user']['edge_saved_media'],
             lambda n: Post(self._context, n),
             {'id': self.userid},
@@ -1306,7 +1307,7 @@ class Profile:
         self._obtain_metadata()
         return NodeIterator(
             self._context,
-            'e31a871f7301132ceaab56507a66bbb7',
+            query_hash("TAGGED_POSTS"),
             lambda d: d['data']['user']['edge_user_to_photos_of_you'],
             lambda n: Post(self._context, n, self if int(n['owner']['id']) == self.userid else None),
             {'id': self.userid},
@@ -1334,7 +1335,7 @@ class Profile:
             query_referer = 'https://www.instagram.com/{0}/'.format(self.username),
             is_first = Profile._make_is_newest_checker(),
             # fb_api_req_friendly_name=PolarisProfileReelsTabContentQuery_connection
-            doc_id = '7845543455542541',
+            doc_id = doc_id("USER_REELS"),
             query_hash = None,
         )
 
@@ -1347,7 +1348,7 @@ class Profile:
         self._obtain_metadata()
         return NodeIterator(
             self._context,
-            'bc78b344a68ed16dd5d7f264681c4c76',
+            query_hash("IGTV_POSTS"),
             lambda d: d['data']['user']['edge_felix_video_timeline'],
             lambda n: Post(self._context, n, self),
             {'id': self.userid},
@@ -1430,7 +1431,7 @@ class Profile:
             raise LoginRequiredException("Login required to get a profile's similar accounts.")
         self._obtain_metadata()
         yield from (Profile(self._context, edge["node"]) for edge in
-                    self._context.graphql_query("ad99dd9d3646cc3c0dda65debcd266a7",
+                    self._context.graphql_query(query_hash("FOLLOWERS"),
                                                 {"user_id": str(self.userid), "include_chaining": True},
                                                 "https://www.instagram.com/{0}/"
                                                 .format(self.username))["data"]["user"]["edge_chaining"]["edges"])
@@ -1904,7 +1905,7 @@ class Highlight(Story):
                 # Fallback: try legacy GraphQL (may not work with newer API)
                 try:
                     self._items = self._context.graphql_query(
-                        "45246d3fe16ccc6577e0bd297a5db1ab",
+                        query_hash("HIGHLIGHT_ITEMS"),
                         {
                             "reel_ids": [],
                             "tag_names": [],
@@ -2142,7 +2143,7 @@ class Hashtag:
 
         .. versionadded:: 4.9"""
         return NodeIterator(
-            self._context, "9b498c08113f1e09617a1703c22b2f32",
+            self._context, query_hash("HASHTAG_POSTS"),
             lambda d: d['data']['hashtag']['edge_hashtag_to_media'],
             lambda n: Post(self._context, n),
             {'tag_name': self.name},

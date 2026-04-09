@@ -16,6 +16,8 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Union
 import requests
 import requests.utils
 
+from .circuitbreaker import EndpointCircuitBreaker
+from .endpoints import query_hash
 from .exceptions import *
 from .network import NetworkController, REQUEST_EXCEPTIONS
 
@@ -94,6 +96,7 @@ class InstaloaderContext:
         self.error_log: List[str] = []
 
         self._rate_controller = rate_controller(self) if rate_controller is not None else RateController(self)
+        self._circuit_breaker = EndpointCircuitBreaker()
 
         # Can be set to True for testing, disables suppression of InstaloaderContext._error_catcher
         self.raise_all_errors = False
@@ -235,7 +238,7 @@ class InstaloaderContext:
     def test_login(self) -> Optional[str]:
         """Not meant to be used directly, use :meth:`Instaloader.test_login`."""
         try:
-            data = self.graphql_query("d6f4427fbe92d846298cf93df0b937d3", {})
+            data = self.graphql_query(query_hash("CURRENT_USER"), {})
             return data["data"]["user"]["username"] if data["data"]["user"] is not None else None
         except (AbortDownloadException, ConnectionException) as err:
             self.error(f"Error when checking if logged in: {err}")
@@ -403,6 +406,15 @@ class InstaloaderContext:
         is_iphone_query = host == 'i.instagram.com'
         is_other_query = not is_graphql_query and not is_doc_id_query and host == "www.instagram.com"
         sess = session if session else self._session
+
+        # Circuit breaker: derive key and check before making request
+        cb_query_id = params.get('query_hash', params.get('doc_id', ''))
+        cb_key = self._circuit_breaker.endpoint_key(path, cb_query_id)
+        try:
+            self._circuit_breaker.check(cb_key)
+        except ConnectionError as cb_err:
+            raise ConnectionException(str(cb_err)) from cb_err
+
         try:
             self.do_sleep()
             if is_graphql_query:
@@ -454,15 +466,21 @@ class InstaloaderContext:
                         raise AbortDownloadException(self._response_error(resp))
                 raise QueryReturnedBadRequestException(self._response_error(resp))
             if resp.status_code == 404:
+                self._circuit_breaker.record_failure(cb_key)
                 raise QueryReturnedNotFoundException(self._response_error(resp))
             if resp.status_code == 429:
+                self._circuit_breaker.record_failure(cb_key)
                 raise TooManyRequestsException(self._response_error(resp))
+            if resp.status_code in (401, 403):
+                self._circuit_breaker.record_failure(cb_key)
             if resp.status_code != 200:
                 raise ConnectionException(self._response_error(resp))
             else:
                 resp_json = resp.json()
             if 'status' in resp_json and resp_json['status'] != "ok":
+                self._circuit_breaker.record_failure(cb_key)
                 raise ConnectionException(self._response_error(resp))
+            self._circuit_breaker.record_success(cb_key)
             return resp_json
         except (ConnectionException, json.decoder.JSONDecodeError) + REQUEST_EXCEPTIONS as err:
             error_string = "JSON Query to {}: {}".format(path, err)
