@@ -13,12 +13,13 @@ The original instaloader is broken due to Instagram's recent changes:
 
 ## Key Changes
 
-### curl_cffi TLS Fingerprint Evasion
-Bypass Instagram's JA3 fingerprint detection by impersonating a real browser:
+### curl_cffi TLS Fingerprint Evasion (Auto-Enabled)
+`curl_cffi` is a required dependency and auto-impersonates Chrome 131 by default. No extra flags needed — just install and run. You can override the browser fingerprint with `--impersonate`:
 
 ```bash
-pip install instaloader-v2[impersonate]
-instaloader --impersonate safari_15_5 --login USER profile_name
+pip install -e .
+instaloader profile_name  # auto-impersonates chrome_131
+instaloader --impersonate safari_15_5 profile_name  # or pick a specific browser
 ```
 
 ### Centralized Endpoint Registry
@@ -38,12 +39,10 @@ Per-endpoint circuit breaker prevents retry storms. After 5 consecutive failures
 ## Installation
 
 ```bash
-# Basic (uses standard requests library)
 pip install -e .
-
-# With TLS fingerprint evasion (recommended)
-pip install -e .[impersonate]
 ```
+
+`curl_cffi` is installed automatically and TLS impersonation is enabled by default.
 
 ## Usage
 

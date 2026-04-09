@@ -11,6 +11,8 @@ except ImportError:
     cffi_requests = None  # type: ignore
     HAS_CURL_CFFI = False
 
+DEFAULT_IMPERSONATE = "chrome_131"
+
 def _is_redirect_prop(self: Any) -> bool:
     return getattr(self, 'status_code', 200) in [301, 302, 303, 307, 308]
 
@@ -18,7 +20,12 @@ class NetworkController:
     REQUEST_EXCEPTIONS: Tuple[Type[BaseException], ...]
 
     def __init__(self, impersonate: Optional[str] = None):
-        self.impersonate = impersonate
+        # Auto-enable impersonation when curl_cffi is available, even if not
+        # explicitly requested. Instagram blocks plain requests via JA3 fingerprinting.
+        if impersonate is None and HAS_CURL_CFFI:
+            self.impersonate = DEFAULT_IMPERSONATE
+        else:
+            self.impersonate = impersonate
 
         if HAS_CURL_CFFI:
             self.REQUEST_EXCEPTIONS = (

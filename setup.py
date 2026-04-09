@@ -21,10 +21,9 @@ def get_version():
 if sys.version_info < (3, 9):
     sys.exit('Instaloader requires Python >= 3.9.')
 
-requirements = ['requests>=2.25']
+requirements = ['requests>=2.25', 'curl_cffi>=0.5.0']
 optional_requirements = {
     'browser_cookie3': ['browser_cookie3>=0.19.1'],
-    'impersonate': ['curl_cffi>=0.5.0'],
 }
 
 keywords = (['instagram', 'instagram-scraper', 'instagram-client', 'instagram-feed', 'downloader', 'videos', 'photos',
